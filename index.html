@@ -1,0 +1,589 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, onSnapshot, updateDoc, collection, addDoc, serverTimestamp, getDocs, deleteDoc, query } from 'firebase/firestore';
+import { Trophy, Wallet, X, CheckCircle2, Plus, Minus, Copy, MessageCircle, Loader2, PartyPopper, LogIn, SendHorizontal, History, Home, User, Coins, Hash, Settings, Trash2, Smartphone, Volume2, VolumeX } from 'lucide-react';
+
+// --- FIREBASE INITIALIZATION ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'big-blast-spin-game';
+
+const App = () => {
+  // --- OWNER DETAILS ---
+  const OWNER_PHONE = "923037858817"; 
+
+  const [user, setUser] = useState(null);
+  const [userData, setUserData] = useState({ balance: 0, history: [], phone: '', spinCount: 0 });
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [authChecking, setAuthChecking] = useState(true);
+  
+  const [spinning, setSpinning] = useState(false);
+  const [rotation, setRotation] = useState(0);
+  const [bet, setBet] = useState(100); 
+  const [lastWin, setLastWin] = useState(null);
+  const [showPopup, setShowPopup] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  
+  // Mobile Tabs
+  const [currentTab, setCurrentTab] = useState('home'); 
+  
+  // UI States
+  const [showDepositModal, setShowDepositModal] = useState(false);
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const [copied, setCopied] = useState(false);
+  
+  // Withdraw Form States
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawMethod, setWithdrawMethod] = useState('EasyPaisa');
+  const [withdrawAccount, setWithdrawAccount] = useState('');
+  const [withdrawName, setWithdrawName] = useState('');
+  const [withdrawLoading, setWithdrawLoading] = useState(false);
+
+  // --- ADMIN STATES ---
+  const [showAdmin, setShowAdmin] = useState(false);
+  const [adminClickCount, setAdminClickCount] = useState(0);
+  const [targetUserId, setTargetUserId] = useState('');
+  const [newBalance, setNewBalance] = useState('');
+  const [allWithdrawals, setAllWithdrawals] = useState([]);
+  const [isAdminLoading, setIsAdminLoading] = useState(false);
+
+  // Audio Context for Procedural Sound
+  const audioCtx = useRef(null);
+
+  useEffect(() => {
+    audioCtx.current = new (window.AudioContext || window.webkitAudioContext)();
+    return () => {
+      if (audioCtx.current) audioCtx.current.close();
+    };
+  }, []);
+
+  const playTickSound = () => {
+    if (!soundEnabled || !audioCtx.current) return;
+    const osc = audioCtx.current.createOscillator();
+    const gain = audioCtx.current.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(150, audioCtx.current.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, audioCtx.current.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.1, audioCtx.current.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.current.currentTime + 0.1);
+    osc.connect(gain);
+    gain.connect(audioCtx.current.destination);
+    osc.start();
+    osc.stop(audioCtx.current.currentTime + 0.1);
+  };
+
+  const playWinSound = () => {
+    if (!soundEnabled || !audioCtx.current) return;
+    const osc = audioCtx.current.createOscillator();
+    const gain = audioCtx.current.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(440, audioCtx.current.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, audioCtx.current.currentTime + 0.5);
+    gain.gain.setValueAtTime(0.2, audioCtx.current.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.current.currentTime + 0.5);
+    osc.connect(gain);
+    gain.connect(audioCtx.current.destination);
+    osc.start();
+    osc.stop(audioCtx.current.currentTime + 0.5);
+  };
+
+  // Auth Listener
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) { 
+        console.error("Auth Error:", err); 
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthChecking(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // User Data Listener
+  useEffect(() => {
+    if (!user) return;
+    const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid);
+    const unsubData = onSnapshot(userRef, (snap) => {
+      if (snap.exists()) {
+        setUserData(snap.data());
+      } else {
+        setDoc(userRef, { balance: 0, phone: '', history: [], spinCount: 0 }, { merge: true });
+      }
+    }, (error) => console.error(error));
+
+    return () => unsubData();
+  }, [user]);
+
+  // Admin Withdrawal Listener
+  useEffect(() => {
+    if (!showAdmin) return;
+    const q = collection(db, 'artifacts', appId, 'public', 'data', 'withdrawals');
+    const unsub = onSnapshot(q, (snap) => {
+      const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      setAllWithdrawals(docs);
+    }, (err) => console.error(err));
+    return () => unsub();
+  }, [showAdmin]);
+
+  const handleAdminAccess = () => {
+    setAdminClickCount(prev => {
+      if (prev + 1 >= 5) {
+        setShowAdmin(true);
+        return 0;
+      }
+      return prev + 1;
+    });
+  };
+
+  const updateBalanceAdmin = async () => {
+    if (!targetUserId || !newBalance) return;
+    setIsAdminLoading(true);
+    try {
+      const ref = doc(db, 'artifacts', appId, 'public', 'data', 'users', targetUserId);
+      await updateDoc(ref, { balance: Number(newBalance) });
+      setTargetUserId('');
+      setNewBalance('');
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsAdminLoading(false);
+    }
+  };
+
+  const deleteWithdrawal = async (id) => {
+    try {
+      await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'withdrawals', id));
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    if (phoneInput.length < 10) return; 
+    setIsLoggingIn(true);
+    try {
+      if (!user) return;
+      const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid);
+      await updateDoc(userRef, { phone: phoneInput });
+    } catch (err) { 
+      console.error("Login Error:", err);
+    } finally { 
+      setIsLoggingIn(false); 
+    }
+  };
+
+  const handleWithdraw = async (e) => {
+    e.preventDefault();
+    if (!user || userData.balance < Number(withdrawAmount)) return;
+    setWithdrawLoading(true);
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'withdrawals'), {
+        userId: user.uid, 
+        phone: userData.phone, 
+        amount: Number(withdrawAmount),
+        method: withdrawMethod, 
+        account: withdrawAccount, 
+        name: withdrawName,
+        status: 'pending', 
+        timestamp: serverTimestamp()
+      });
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid), {
+        balance: userData.balance - Number(withdrawAmount)
+      });
+      setShowWithdrawModal(false);
+      setWithdrawAmount('');
+      setWithdrawAccount('');
+      setWithdrawName('');
+    } catch (e) { 
+      console.error("Withdraw Error:", e);
+    } finally { 
+      setWithdrawLoading(false); 
+    }
+  };
+
+  const prizes = [
+    { label: '200', value: 200, color: '#ff3d00' },    
+    { label: '0', value: 0, color: '#263238' },       
+    { label: '300', value: 300, color: '#00e676' },    
+    { label: '500', value: 500, color: '#2979ff' },    
+    { label: '0', value: 0, color: '#263238' },       
+    { label: '2000', value: 2000, color: '#d500f9' },  
+    { label: '5000', value: 5000, color: '#ffab00' },  
+    { label: '0', value: 0, color: '#263238' },       
+    { label: '10000', value: 10000, color: '#f50057' },
+    { label: '15000', value: 15000, color: '#00e5ff' },
+  ];
+
+  const spinWheel = async () => {
+    if (spinning || !user || userData.balance < bet) return;
+    
+    // Unlock AudioContext on user interaction
+    if (audioCtx.current.state === 'suspended') {
+      audioCtx.current.resume();
+    }
+
+    setSpinning(true);
+    
+    const targetIdx = [1, 4, 7][Math.floor(Math.random() * 3)]; 
+    const segmentAngle = 360 / prizes.length;
+    const extraSpins = 360 * 5;
+    const targetRot = (360 - (targetIdx * segmentAngle)) % 360;
+    const finalRot = rotation + extraSpins + (targetRot - (rotation % 360) + 360) % 360;
+    
+    setRotation(finalRot);
+
+    // Procedural sound effect during spin
+    let soundInterval = setInterval(() => {
+      playTickSound();
+    }, 150);
+
+    // Slow down sound interval as spin slows down
+    setTimeout(() => {
+      clearInterval(soundInterval);
+      soundInterval = setInterval(() => {
+        playTickSound();
+      }, 300);
+    }, 2500);
+
+    setTimeout(async () => {
+      clearInterval(soundInterval);
+      setSpinning(false);
+      const win = prizes[targetIdx];
+      const newHistory = [{ won: win.value, time: new Date().toLocaleTimeString() }, ...(userData.history || [])].slice(0, 10);
+      try {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', user.uid), {
+          balance: userData.balance - bet + win.value,
+          history: newHistory,
+          spinCount: (userData.spinCount || 0) + 1
+        });
+        setLastWin(win);
+        setShowPopup(true);
+        if (win.value > 0) playWinSound();
+      } catch (e) {
+        console.error("Spin Update Error:", e);
+      }
+    }, 4000);
+  };
+
+  const copyToClipboard = (text) => {
+    const el = document.createElement('textarea');
+    el.value = text;
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    document.body.removeChild(el);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  if (authChecking) return <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white font-black italic animate-pulse tracking-widest">BIG BLAST LOADING...</div>;
+
+  if (!user || !userData.phone) {
+    return (
+      <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-6 font-sans relative overflow-hidden">
+        <div className="absolute top-[-10%] left-[-10%] w-64 h-64 bg-emerald-600/20 blur-[100px] rounded-full animate-pulse"></div>
+        <div className="absolute bottom-[-10%] right-[-10%] w-80 h-80 bg-blue-600/20 blur-[120px] rounded-full animate-pulse"></div>
+        
+        <div className="w-full max-w-sm bg-slate-900/50 backdrop-blur-xl border border-white/10 rounded-[2.5rem] p-8 shadow-2xl text-center relative z-10">
+          <div className="w-16 h-16 bg-gradient-to-br from-emerald-400 to-emerald-600 rounded-2xl flex items-center justify-center text-white mx-auto mb-4 shadow-[0_0_20px_rgba(16,185,129,0.4)]">
+            <Trophy size={32} />
+          </div>
+          <h1 className="text-2xl font-black text-white mb-1 tracking-tighter italic">BIG BLAST SPIN</h1>
+          <p className="text-emerald-500 text-[10px] mb-8 uppercase tracking-[0.2em] font-bold">Mobile Gaming Arena</p>
+          <form onSubmit={handleLogin} className="space-y-4">
+            <input type="tel" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} placeholder="Mobile Number" className="w-full bg-slate-800/50 border border-white/5 p-4 rounded-2xl font-bold text-center text-white outline-none focus:ring-2 ring-emerald-500 transition-all placeholder:text-slate-600" required />
+            <button className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-black flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(16,185,129,0.3)] active:scale-95 transition-all">
+              {isLoggingIn ? <Loader2 className="animate-spin" /> : <LogIn size={20}/>} START WINNING
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0f172a] text-white font-sans pb-24 select-none relative overflow-hidden">
+      <div className="fixed inset-0 pointer-events-none">
+        <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_50%_50%,_rgba(16,185,129,0.1),_transparent_70%)]"></div>
+      </div>
+
+      <header className="bg-slate-900/40 backdrop-blur-md px-5 py-4 flex justify-between items-center border-b border-white/5 sticky top-0 z-40">
+        <div className="flex items-center gap-2 cursor-pointer active:scale-95" onClick={handleAdminAccess}>
+          <div className="w-8 h-8 bg-gradient-to-tr from-emerald-500 to-emerald-700 rounded-lg flex items-center justify-center text-white shadow-lg shadow-emerald-900/20"><Trophy size={16}/></div>
+          <div className="flex flex-col">
+            <span className="font-black text-sm tracking-tighter italic text-white leading-none">BIG BLAST</span>
+            <span className="text-[8px] font-bold text-emerald-400 mt-1 uppercase">ID: {user.uid.substring(0, 8)}...</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <button onClick={() => setSoundEnabled(!soundEnabled)} className="p-2 bg-white/5 rounded-full text-slate-400 hover:text-white transition-colors">
+            {soundEnabled ? <Volume2 size={18}/> : <VolumeX size={18}/>}
+          </button>
+          <div className="flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-full border border-white/10">
+            <Wallet size={14} className="text-emerald-400" />
+            <span className="font-black text-white text-sm">₹{userData.balance}</span>
+            <button onClick={() => setShowDepositModal(true)} className="bg-emerald-600 text-white p-1 rounded-full shadow-lg active:scale-90 transition-transform"><Plus size={12}/></button>
+          </div>
+        </div>
+      </header>
+
+      <main className="p-4 max-w-md mx-auto relative z-10">
+        {currentTab === 'home' && (
+          <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <div className="bg-white/5 border border-white/5 rounded-2xl p-3 mb-4 flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <Hash size={14} className="text-emerald-400"/>
+                <span className="text-[10px] font-black text-slate-400 uppercase">My ID:</span>
+                <span className="text-[10px] font-mono font-bold text-white">{user.uid}</span>
+              </div>
+              <button onClick={() => copyToClipboard(user.uid)} className="p-1.5 bg-white/10 rounded-lg active:bg-white/20">
+                {copied ? <CheckCircle2 size={12} className="text-emerald-400"/> : <Copy size={12}/>}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 mb-6">
+               <button onClick={() => setShowDepositModal(true)} className="bg-slate-900/40 backdrop-blur-sm p-4 rounded-2xl border border-white/5 flex flex-col items-center gap-2 active:bg-white/5 transition-colors">
+                  <div className="w-10 h-10 bg-blue-500/10 text-blue-400 rounded-full flex items-center justify-center"><Plus/></div>
+                  <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Add Cash</span>
+               </button>
+               <button onClick={() => setShowWithdrawModal(true)} className="bg-slate-900/40 backdrop-blur-sm p-4 rounded-2xl border border-white/5 flex flex-col items-center gap-2 active:bg-white/5 transition-colors">
+                  <div className="w-10 h-10 bg-emerald-500/10 text-emerald-400 rounded-full flex items-center justify-center"><SendHorizontal/></div>
+                  <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest">Cash Out</span>
+               </button>
+            </div>
+
+            <div className="bg-slate-900/60 backdrop-blur-md rounded-[2.5rem] shadow-2xl p-6 border border-white/5 flex flex-col items-center relative overflow-hidden">
+               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 via-blue-500 to-emerald-500 bg-[length:200%_100%] animate-[gradient_3s_linear_infinite]"></div>
+               <div className="relative mb-8 mt-4">
+                  <div className="absolute -top-4 left-1/2 -translate-x-1/2 z-10">
+                    <div className="w-6 h-8 bg-white rounded-b-full shadow-[0_0_15px_rgba(255,255,255,0.4)]" style={{ clipPath: 'polygon(0% 0%, 100% 0%, 50% 100%)' }} />
+                  </div>
+                  <div className="relative w-64 h-64 rounded-full border-[8px] border-slate-800 shadow-[0_0_40px_rgba(0,0,0,0.5)] overflow-hidden transition-transform duration-[4000ms] cubic-bezier(0.15, 0, 0.15, 1)" style={{ transform: `rotate(${rotation}deg)` }}>
+                    {prizes.map((p, i) => (
+                      <div key={i} className="absolute top-0 left-0 w-full h-full origin-center" 
+                        style={{ 
+                          transform: `rotate(${i * (360/prizes.length)}deg)`, 
+                          clipPath: `polygon(50% 50%, 50% 0%, ${50 + 100 * Math.tan(((360/prizes.length) * Math.PI) / 360)}% 0%)`, 
+                          backgroundColor: p.color,
+                          borderRight: '1px solid rgba(0,0,0,0.1)'
+                        }}>
+                        <div className="absolute top-1/2 left-1/2 text-white font-black text-[10px] tracking-tighter" style={{ transform: `rotate(${(360/prizes.length)/2}deg) translateY(-85px) translateX(-50%)` }}>{p.label}</div>
+                      </div>
+                    ))}
+                  </div>
+               </div>
+               <div className="w-full flex items-center justify-between bg-black/20 p-3 rounded-2xl mb-6 border border-white/5">
+                  <button onClick={() => setBet(Math.max(100, bet - 100))} className="w-10 h-10 bg-white/5 hover:bg-white/10 rounded-xl flex items-center justify-center transition-colors"><Minus size={18}/></button>
+                  <div className="text-center">
+                    <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Entry Fee</p>
+                    <p className="text-xl font-black italic text-emerald-400">₹{bet}</p>
+                  </div>
+                  <button onClick={() => setBet(bet + 100)} className="w-10 h-10 bg-white/5 hover:bg-white/10 rounded-xl flex items-center justify-center transition-colors"><Plus size={18}/></button>
+               </div>
+               <button onClick={spinWheel} disabled={spinning || userData.balance < bet} className={`w-full py-5 rounded-2xl font-black uppercase tracking-widest text-lg shadow-xl transition-all relative overflow-hidden ${spinning || userData.balance < bet ? 'bg-slate-800 text-slate-600 cursor-not-allowed' : 'bg-emerald-600 text-white active:scale-95 active:bg-emerald-700'}`}>
+                 <span className="relative z-10">{spinning ? 'Spinning...' : 'Spin & Win'}</span>
+               </button>
+            </div>
+          </div>
+        )}
+
+        {currentTab === 'history' && (
+          <div className="animate-in slide-in-from-right-4 duration-300">
+            <h2 className="text-xl font-black mb-4 flex items-center gap-2 italic"><History className="text-emerald-400"/> My Wins</h2>
+            <div className="space-y-3">
+              {(userData.history || []).map((h, i) => (
+                <div key={i} className="bg-slate-900/40 backdrop-blur-sm p-4 rounded-2xl border border-white/5 flex justify-between items-center">
+                   <div className="flex items-center gap-3">
+                      <div className={`w-10 h-10 rounded-full flex items-center justify-center ${h.won > 0 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-800 text-slate-500'}`}>
+                        <Coins size={18}/>
+                      </div>
+                      <div>
+                        <p className="font-black text-sm">₹{h.won}</p>
+                        <p className="text-[10px] text-slate-500 font-bold">{h.time}</p>
+                      </div>
+                   </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {currentTab === 'profile' && (
+          <div className="animate-in slide-in-from-right-4 duration-300 space-y-4">
+             <div className="bg-slate-900/40 backdrop-blur-sm p-6 rounded-[2rem] text-center border border-white/5">
+                <div className="w-20 h-20 bg-gradient-to-tr from-slate-800 to-slate-700 rounded-full mx-auto mb-4 flex items-center justify-center text-emerald-400 shadow-xl">
+                   <User size={40}/>
+                </div>
+                <h3 className="font-black text-lg tracking-tight">{userData.phone}</h3>
+                <div className="bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full inline-flex items-center gap-2 mt-2">
+                  <span className="text-[9px] font-black text-emerald-400 uppercase tracking-widest">ID: {user.uid}</span>
+                  <button onClick={() => copyToClipboard(user.uid)}><Copy size={10} className="text-emerald-400"/></button>
+                </div>
+             </div>
+             <div className="bg-gradient-to-br from-emerald-600 to-emerald-800 p-6 rounded-[2rem] text-white shadow-2xl relative overflow-hidden group">
+                <p className="text-[10px] font-black uppercase opacity-60 tracking-widest">Available Balance</p>
+                <h2 className="text-4xl font-black tracking-tighter mb-4 mt-1">₹{userData.balance}</h2>
+                <div className="flex gap-2">
+                   <button onClick={() => setShowDepositModal(true)} className="flex-1 py-3 bg-white/10 rounded-xl text-xs font-black uppercase">Add Cash</button>
+                   <button onClick={() => setShowWithdrawModal(true)} className="flex-1 py-3 bg-white text-emerald-800 rounded-xl text-xs font-black shadow-lg uppercase">Withdraw</button>
+                </div>
+             </div>
+          </div>
+        )}
+      </main>
+
+      {/* --- SECRET ADMIN MODAL --- */}
+      {showAdmin && (
+        <div className="fixed inset-0 z-[200] bg-slate-950 flex flex-col p-6 overflow-y-auto pb-24 animate-in slide-in-from-bottom-full duration-500">
+          <div className="flex justify-between items-center mb-8">
+            <h2 className="text-3xl font-black italic flex items-center gap-3 text-emerald-500"><Settings className="animate-spin-slow" /> CONTROL</h2>
+            <button onClick={() => setShowAdmin(false)} className="p-3 bg-white/5 rounded-2xl"><X /></button>
+          </div>
+
+          <div className="bg-slate-900/50 border border-white/5 p-6 rounded-[2rem] mb-8">
+            <h3 className="font-black text-xs uppercase text-slate-400 mb-4 tracking-widest">Update Balance</h3>
+            <div className="space-y-4">
+              <input type="text" value={targetUserId} onChange={(e) => setTargetUserId(e.target.value)} placeholder="User UID" className="w-full bg-black/40 border border-white/5 p-4 rounded-2xl font-mono text-sm outline-none" />
+              <input type="number" value={newBalance} onChange={(e) => setNewBalance(e.target.value)} placeholder="New Balance" className="w-full bg-black/40 border border-white/5 p-4 rounded-2xl font-black text-lg outline-none" />
+              <button onClick={updateBalanceAdmin} disabled={isAdminLoading} className="w-full py-4 bg-emerald-600 rounded-2xl font-black shadow-lg">
+                {isAdminLoading ? <Loader2 className="animate-spin" /> : 'UPDATE USER'}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <h3 className="font-black text-xs uppercase text-slate-400 mb-2 tracking-widest">Withdrawals ({allWithdrawals.length})</h3>
+            {allWithdrawals.map((w) => (
+              <div key={w.id} className="bg-slate-900 border border-white/5 p-5 rounded-2xl space-y-3">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <p className="text-xl font-black text-white">₹{w.amount}</p>
+                    <p className="text-[10px] text-emerald-500 font-bold uppercase">{w.method}</p>
+                  </div>
+                  <button onClick={() => deleteWithdrawal(w.id)} className="p-2 bg-red-500/10 text-red-500 rounded-lg"><Trash2 size={16}/></button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="bg-black/30 p-2 rounded-lg"><span className="text-slate-500 block">Name</span><span className="font-bold">{w.name}</span></div>
+                  <div className="bg-black/30 p-2 rounded-lg cursor-pointer" onClick={() => copyToClipboard(w.account)}>
+                    <span className="text-slate-500 block">Number</span>
+                    <span className="font-bold">{w.account}</span>
+                  </div>
+                </div>
+                <div className="text-[9px] font-mono text-slate-500 truncate">UID: {w.userId}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* --- BOTTOM NAV --- */}
+      <nav className="fixed bottom-0 left-0 w-full bg-slate-900/80 backdrop-blur-xl border-t border-white/5 px-6 py-3 flex justify-between items-center z-50">
+         <button onClick={() => setCurrentTab('home')} className={`flex flex-col items-center gap-1 transition-all ${currentTab === 'home' ? 'text-emerald-400' : 'text-slate-500'}`}>
+            <Home size={22}/>
+            <span className="text-[9px] font-black uppercase">Home</span>
+         </button>
+         <button onClick={() => setCurrentTab('history')} className={`flex flex-col items-center gap-1 transition-all ${currentTab === 'history' ? 'text-emerald-400' : 'text-slate-500'}`}>
+            <History size={22}/>
+            <span className="text-[9px] font-black uppercase">Wins</span>
+         </button>
+         <div className="relative -top-8">
+            <button onClick={() => setCurrentTab('home')} className="w-16 h-16 bg-gradient-to-tr from-emerald-500 to-emerald-700 text-white rounded-full shadow-[0_0_25px_rgba(16,185,129,0.4)] flex items-center justify-center border-4 border-[#0f172a]">
+               <Trophy size={28}/>
+            </button>
+         </div>
+         <button onClick={() => setShowWithdrawModal(true)} className="flex flex-col items-center gap-1 text-slate-500">
+            <SendHorizontal size={22}/>
+            <span className="text-[9px] font-black uppercase">Payout</span>
+         </button>
+         <button onClick={() => setCurrentTab('profile')} className={`flex flex-col items-center gap-1 transition-all ${currentTab === 'profile' ? 'text-emerald-400' : 'text-slate-500'}`}>
+            <User size={22}/>
+            <span className="text-[9px] font-black uppercase">Me</span>
+         </button>
+      </nav>
+
+      {/* --- DEPOSIT MODAL --- */}
+      {showDepositModal && (
+        <div className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+           <div className="w-full max-w-md bg-slate-900 border-t border-white/10 rounded-t-[2.5rem] p-8 pb-12 shadow-2xl animate-in slide-in-from-bottom-full duration-300">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-xl font-black uppercase italic tracking-widest text-emerald-400">Add Cash</h3>
+                <button onClick={() => setShowDepositModal(false)} className="p-2 bg-white/5 rounded-full text-slate-500"><X size={20}/></button>
+              </div>
+
+              <div className="bg-emerald-500/10 border border-emerald-500/20 p-6 rounded-3xl mb-8 text-center">
+                <p className="text-[15px] font-bold text-white leading-relaxed">
+                  Payment karne ke liye aur game mein deposit karne ke liye niche diye gaye WhatsApp button par click karen.
+                </p>
+              </div>
+              
+              <a 
+                href={`https://wa.me/${OWNER_PHONE}`} 
+                target="_blank" 
+                rel="noreferrer"
+                className="w-full py-5 bg-[#25D366] text-white rounded-2xl font-black flex items-center justify-center gap-3 shadow-[0_10px_20px_rgba(37,211,102,0.3)] active:scale-95 transition-transform"
+              >
+                <MessageCircle size={28}/>
+                WHATSAPP PAR CONTACT KAREN
+              </a>
+              
+              <p className="text-[10px] text-slate-500 text-center mt-6 font-bold uppercase tracking-widest opacity-50">Support is available 24/7</p>
+           </div>
+        </div>
+      )}
+
+      {/* --- WITHDRAW MODAL --- */}
+      {showWithdrawModal && (
+        <div className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+           <div className="w-full max-w-md bg-slate-900 border-t border-white/10 rounded-t-[2.5rem] p-8 pb-12 shadow-2xl max-h-[90vh] overflow-y-auto animate-in slide-in-from-bottom-full duration-300">
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-xl font-black uppercase italic tracking-widest text-emerald-400">Cash Out</h3>
+                <button onClick={() => setShowWithdrawModal(false)} className="p-2 bg-white/5 rounded-full text-slate-500"><X size={20}/></button>
+              </div>
+              <form onSubmit={handleWithdraw} className="space-y-4">
+                 <div className="flex gap-2">
+                    {['EasyPaisa', 'JazzCash'].map(m => (
+                      <button key={m} type="button" onClick={() => setWithdrawMethod(m)} className={`flex-1 py-3 rounded-xl text-[10px] font-black border-2 transition-all ${withdrawMethod === m ? 'border-emerald-500 bg-emerald-500/10 text-emerald-400' : 'border-white/5 bg-white/5 text-slate-500'}`}>{m}</button>
+                    ))}
+                 </div>
+                 <input type="number" value={withdrawAmount} onChange={(e) => setWithdrawAmount(e.target.value)} placeholder="Amount (Minimum 500)" className="w-full bg-white/5 border border-white/5 p-4 rounded-2xl outline-none font-black text-xl text-white" required />
+                 <input type="tel" value={withdrawAccount} onChange={(e) => setWithdrawAccount(e.target.value)} placeholder="Account No" className="w-full bg-white/5 border border-white/5 p-4 rounded-2xl outline-none font-bold text-white" required />
+                 <input type="text" value={withdrawName} onChange={(e) => setWithdrawName(e.target.value)} placeholder="Account Name" className="w-full bg-white/5 border border-white/5 p-4 rounded-2xl outline-none font-bold text-white" required />
+                 <button disabled={withdrawLoading} className="w-full py-5 bg-emerald-600 text-white rounded-2xl font-black uppercase tracking-widest shadow-xl flex items-center justify-center gap-2">
+                   {withdrawLoading ? <Loader2 className="animate-spin"/> : 'Send Request'}
+                 </button>
+              </form>
+           </div>
+        </div>
+      )}
+
+      {/* --- WIN POPUP --- */}
+      {showPopup && lastWin && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-slate-950/90 backdrop-blur-md">
+           <div className="w-full max-w-xs bg-slate-900 border border-white/10 rounded-[2.5rem] p-8 text-center shadow-2xl animate-in zoom-in duration-300">
+              <PartyPopper size={64} className="mx-auto text-amber-400 mb-4 animate-bounce" />
+              <h2 className="text-2xl font-black text-white italic mb-1 tracking-tighter">WINNER!</h2>
+              <div className="text-6xl font-black text-white mb-8 tracking-tighter">₹{lastWin.value}</div>
+              <button onClick={() => setShowPopup(false)} className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-black uppercase tracking-widest shadow-lg">AWESOME!</button>
+           </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;
